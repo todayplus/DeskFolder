@@ -13,6 +13,8 @@ namespace DeskFolder
     // 파일 다루기: 바로가기 넣기·꺼내기·실행·위치 열기
     internal static class Shell
     {
+        // 문자 배열로 넘겨야 Windows .NET Framework에 있는 TrimEnd(char[])로 연결된다
+        static readonly char[] PathSeps = new char[] { '\\', '/' };
         static readonly Dictionary<string, string> targetCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         public static string DesktopDir { get { return Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory); } }
@@ -21,7 +23,7 @@ namespace DeskFolder
         static bool SameDir(string a, string b)
         {
             if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
-            try { return string.Equals(Path.GetFullPath(a).TrimEnd('\\'), Path.GetFullPath(b).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase); }
+            try { return string.Equals(Path.GetFullPath(a).TrimEnd(PathSeps), Path.GetFullPath(b).TrimEnd(PathSeps), StringComparison.OrdinalIgnoreCase); }
             catch { return false; }
         }
 
@@ -48,7 +50,7 @@ namespace DeskFolder
             char[] bad = Path.GetInvalidFileNameChars();
             const string winBad = "\\/:*?\"<>|";
             foreach (char c in name) sb.Append(Array.IndexOf(bad, c) >= 0 || winBad.IndexOf(c) >= 0 || c < 32 ? '_' : c);
-            string s = sb.ToString().Trim().TrimEnd('.');
+            string s = sb.ToString().Trim().TrimEnd(new char[] { '.' });
             if (s.Length > 80) s = s.Substring(0, 80);
             return s.Length == 0 ? "바로가기" : s;
         }
@@ -79,7 +81,7 @@ namespace DeskFolder
             {
                 if (Directory.Exists(path))
                 {
-                    string n = Path.GetFileName(path.TrimEnd('\\', '/'));
+                    string n = Path.GetFileName(path.TrimEnd(PathSeps));
                     return string.IsNullOrEmpty(n) ? path : n;
                 }
                 string ext = Path.GetExtension(path).ToLowerInvariant();

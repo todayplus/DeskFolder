@@ -13,7 +13,7 @@ namespace DeskFolder
     // 앱 전체: 폴더 창들, 트레이 아이콘, 단축키, 탐색기 재시작 대응
     internal class AppContext : ApplicationContext
     {
-        public const string Version = "1.1.0";
+        public const string Version = "1.1.1";
         public float Scale = 1f;
         public bool InternalDrop;
         readonly List<FolderForm> forms = new List<FolderForm>();
@@ -176,7 +176,7 @@ namespace DeskFolder
         public void MoveItem(string key, FolderForm target, int insertAt)
         {
             if (string.IsNullOrEmpty(key)) return;
-            string[] parts = key.Split('|');
+            string[] parts = key.Split(new char[] { '|' });
             if (parts.Length != 2) return;
             FolderData src = Store.Config.Folders.Find(x => x.Id == parts[0]);
             if (src == null) return;
