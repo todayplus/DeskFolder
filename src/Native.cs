@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Drawing;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace DeskFolder
 {
@@ -8,7 +9,13 @@ namespace DeskFolder
     {
         public const int WS_EX_LAYERED = 0x80000;
         public const int WS_EX_TOOLWINDOW = 0x80;
-        public const int GWL_HWNDPARENT = -8;
+        public const int GWL_EXSTYLE = -20;
+        public const int WS_EX_TOPMOST = 0x8;
+        public const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+        public const uint WINEVENT_OUTOFCONTEXT = 0x0000, WINEVENT_SKIPOWNPROCESS = 0x0002;
+        public const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOACTIVATE = 0x10, SWP_NOOWNERZORDER = 0x200;
+        public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        public static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
         public const int ULW_ALPHA = 2;
         public const byte AC_SRC_OVER = 0;
         public const byte AC_SRC_ALPHA = 1;
@@ -36,8 +43,6 @@ namespace DeskFolder
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
-        [DllImport("user32.dll", EntryPoint = "SetWindowLong")] static extern int SetWindowLong32(IntPtr hWnd, int nIndex, int v);
-        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr")] static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr v);
         [DllImport("user32.dll", EntryPoint = "GetWindowLong")] static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
         [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr")] static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
         [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
@@ -45,29 +50,29 @@ namespace DeskFolder
         [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr hWnd, int id, int mods, int vk);
         [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
-        public static IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr v)
-        {
-            if (IntPtr.Size == 8) return SetWindowLongPtr64(hWnd, nIndex, v);
-            return new IntPtr(SetWindowLong32(hWnd, nIndex, v.ToInt32()));
-        }
         public static IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex)
         {
             if (IntPtr.Size == 8) return GetWindowLongPtr64(hWnd, nIndex);
             return new IntPtr(GetWindowLong32(hWnd, nIndex));
         }
 
-        // 바탕화면 아이콘(SHELLDLL_DefView)을 품고 있는 창을 찾는다. 이 창을 소유자로 두면 Win+D에도 폴더가 남는다.
-        public static IntPtr FindDesktopHost()
+        // 전경 창이 바뀔 때 알림을 받는다(탐색기 창과 직접 묶지 않아 서로 멈추게 할 일이 없음)
+        public delegate void WinEventDelegate(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
+        [DllImport("user32.dll")] public static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr hmod, WinEventDelegate proc, uint idProcess, uint idThread, uint flags);
+        [DllImport("user32.dll")] public static extern bool UnhookWinEvent(IntPtr hook);
+        [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int max);
+
+        public static string ClassOf(IntPtr h)
         {
-            IntPtr progman = FindWindow("Progman", null);
-            if (progman != IntPtr.Zero && FindWindowEx(progman, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero)
-                return progman;
-            IntPtr w = IntPtr.Zero;
-            while ((w = FindWindowEx(IntPtr.Zero, w, "WorkerW", null)) != IntPtr.Zero)
-            {
-                if (FindWindowEx(w, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero) return w;
-            }
-            return progman;
+            StringBuilder sb = new StringBuilder(256);
+            GetClassName(h, sb, sb.Capacity);
+            return sb.ToString();
+        }
+
+        public static bool IsTopmost(IntPtr h)
+        {
+            return (GetWindowLongPtr(h, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0;
         }
 
         // 32비트 알파 비트맵을 계층 창에 그대로 올린다(둥근 모서리·반투명 배경).

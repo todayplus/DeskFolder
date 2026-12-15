@@ -57,9 +57,10 @@ namespace DeskFolder
             {
                 if (System.IO.Path.GetExtension(path).ToLowerInvariant() == ".ico")
                 {
-                    using (Icon ic = new Icon(path, s, s))
-                    using (Bitmap bb = ic.ToBitmap())
-                        return Square(bb, s);
+                    // .NET의 Icon 클래스는 PNG로 저장된 프레임을 깨진 그림으로 읽으므로 직접 읽는다
+                    Bitmap ib = LoadIcoFile(path, s);
+                    if (ib == null) ib = LoadShell(path, s);
+                    return ib;
                 }
                 byte[] data = System.IO.File.ReadAllBytes(path);
                 using (System.IO.MemoryStream ms = new System.IO.MemoryStream(data))
@@ -67,6 +68,102 @@ namespace DeskFolder
                     return Square(img, s);
             }
             catch { return null; }
+        }
+
+        // .ico 파일에서 알맞은 크기의 프레임 하나를 골라 그림으로 만든다
+        public static Bitmap LoadIcoFile(string path, int size)
+        {
+            try
+            {
+                byte[] d = System.IO.File.ReadAllBytes(path);
+                if (d.Length < 6 || BitConverter.ToUInt16(d, 0) != 0 || BitConverter.ToUInt16(d, 2) != 1) return null;
+                int count = BitConverter.ToUInt16(d, 4);
+                int best = -1, bestW = 0, bestBpp = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    int e = 6 + 16 * i;
+                    if (e + 16 > d.Length) break;
+                    int w = d[e] == 0 ? 256 : d[e];
+                    int bpp = BitConverter.ToUInt16(d, e + 6);
+                    int len = BitConverter.ToInt32(d, e + 8), off = BitConverter.ToInt32(d, e + 12);
+                    if (off < 0 || len <= 0 || (long)off + len > d.Length) continue;
+                    bool better;
+                    if (best < 0) better = true;
+                    else if ((w >= size) != (bestW >= size)) better = w >= size;  // 원하는 크기 이상을 우선
+                    else if (w != bestW) better = w >= size ? w < bestW : w > bestW; // 그중 가장 가까운 크기
+                    else better = bpp > bestBpp;                                      // 같은 크기면 색이 많은 쪽
+                    if (better) { best = i; bestW = w; bestBpp = bpp; }
+                }
+                if (best < 0) return null;
+                int be = 6 + 16 * best;
+                int blen = BitConverter.ToInt32(d, be + 8), boff = BitConverter.ToInt32(d, be + 12);
+                bool png = blen > 8 && d[boff] == 0x89 && d[boff + 1] == 0x50 && d[boff + 2] == 0x4E && d[boff + 3] == 0x47;
+                if (png)
+                {
+                    using (System.IO.MemoryStream ms = new System.IO.MemoryStream(d, boff, blen))
+                    using (Image img = Image.FromStream(ms))
+                        return Square(img, size);
+                }
+                // 32비트 비트맵(DIB) 프레임은 직접 푼다(투명 마스크가 없는 파일도 있어서)
+                Bitmap dib = Decode32BppDib(d, boff, blen);
+                if (dib != null)
+                {
+                    using (dib) return Square(dib, size);
+                }
+                // 그 밖의 비트맵 프레임: 그 프레임 하나만 든 .ico를 만들어 Icon으로 읽는다
+                byte[] one = new byte[22 + blen];
+                one[2] = 1; one[4] = 1;
+                Array.Copy(d, be, one, 6, 16);
+                BitConverter.GetBytes(22).CopyTo(one, 6 + 12);
+                Array.Copy(d, boff, one, 22, blen);
+                using (System.IO.MemoryStream ms = new System.IO.MemoryStream(one))
+                using (Icon ic = new Icon(ms))
+                using (Bitmap bb = ic.ToBitmap())
+                    return Square(bb, size);
+            }
+            catch { return null; }
+        }
+
+        static Bitmap Decode32BppDib(byte[] d, int off, int len)
+        {
+            if (len < 40) return null;
+            int hdr = BitConverter.ToInt32(d, off);
+            int w = BitConverter.ToInt32(d, off + 4);
+            int h = BitConverter.ToInt32(d, off + 8) / 2; // 높이에는 색 부분과 마스크 부분이 함께 들어 있다
+            int bpp = BitConverter.ToUInt16(d, off + 14);
+            int compression = BitConverter.ToInt32(d, off + 16);
+            if (hdr < 40 || bpp != 32 || (compression != 0 && compression != 3) || w <= 0 || h <= 0 || w > 1024 || h > 1024) return null;
+            int pix = off + hdr, rowBytes = w * 4;
+            if ((long)pix + (long)rowBytes * h > Math.Min(d.Length, (long)off + len)) return null;
+            byte[] buf = new byte[rowBytes * h];
+            bool anyAlpha = false;
+            for (int y = 0; y < h; y++)
+            {
+                Array.Copy(d, pix + (h - 1 - y) * rowBytes, buf, y * rowBytes, rowBytes); // 아래에서 위로 저장된 줄을 뒤집는다
+            }
+            for (int i = 3; i < buf.Length; i += 4) if (buf[i] != 0) { anyAlpha = true; break; }
+            if (!anyAlpha)
+            {
+                // 알파가 없는 옛 형식: 1비트 투명 마스크(있으면)로 투명도를 정한다
+                int maskStride = ((w + 31) / 32) * 4;
+                int mask = pix + rowBytes * h;
+                bool hasMask = (long)mask + (long)maskStride * h <= Math.Min(d.Length, (long)off + len);
+                for (int y = 0; y < h; y++)
+                    for (int x = 0; x < w; x++)
+                    {
+                        bool transparent = hasMask && (d[mask + (h - 1 - y) * maskStride + x / 8] & (0x80 >> (x % 8))) != 0;
+                        buf[y * rowBytes + x * 4 + 3] = transparent ? (byte)0 : (byte)255;
+                    }
+            }
+            Bitmap bm = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+            BitmapData bd = bm.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                for (int y = 0; y < h; y++)
+                    Marshal.Copy(buf, y * rowBytes, new IntPtr(bd.Scan0.ToInt64() + (long)y * bd.Stride), rowBytes);
+            }
+            finally { bm.UnlockBits(bd); }
+            return bm;
         }
 
         static Bitmap Square(Image img, int s)

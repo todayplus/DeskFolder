@@ -13,7 +13,7 @@ namespace DeskFolder
     // 앱 전체: 폴더 창들, 트레이 아이콘, 단축키, 탐색기 재시작 대응
     internal class AppContext : ApplicationContext
     {
-        public const string Version = "1.1.1";
+        public const string Version = "1.1.2";
         public float Scale = 1f;
         public bool InternalDrop;
         readonly List<FolderForm> forms = new List<FolderForm>();
@@ -23,6 +23,35 @@ namespace DeskFolder
         SynchronizationContext sync;
         bool allHidden;
         Icon appIcon;
+        Native.WinEventDelegate fgProc; // 가비지 수집되지 않도록 붙잡아 둔다
+        IntPtr fgHook;
+        bool desktopShown;
+
+        static readonly string[] ShellUiClasses = new string[] {
+            "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow", "Windows.UI.Core.CoreWindow",
+            "TopLevelWindowForOverflowXamlIsland", "XamlExplorerHostIslandWindow", "ForegroundStaging",
+            "MultitaskingViewFrame", "TaskSwitcherWnd" };
+
+        // 전경 창이 바뀔 때: 바탕화면이 앞에 오면 폴더를 보이게, 다른 프로그램이 앞에 오면 그 뒤로
+        void OnForegroundChanged(IntPtr hook, uint ev, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
+        {
+            try
+            {
+                if (hwnd == IntPtr.Zero) return;
+                string cls = Native.ClassOf(hwnd);
+                if (cls == "WorkerW" || cls == "Progman")
+                {
+                    desktopShown = true;
+                    foreach (FolderForm f in forms.ToArray()) if (!f.IsDisposed) f.SetDesktopLayer(true, IntPtr.Zero);
+                    return;
+                }
+                if (Array.IndexOf(ShellUiClasses, cls) >= 0) return; // 작업 표시줄·시작 메뉴 등은 무시
+                if (!desktopShown) return;
+                desktopShown = false;
+                foreach (FolderForm f in forms.ToArray()) if (!f.IsDisposed) f.SetDesktopLayer(false, hwnd);
+            }
+            catch (Exception ex) { Store.Log("전경 창 처리 오류: " + ex.Message); }
+        }
 
         public AppContext()
         {
@@ -47,6 +76,13 @@ namespace DeskFolder
             tray.Visible = true;
 
             msg = new MsgWindow(this);
+            fgProc = OnForegroundChanged;
+            try
+            {
+                fgHook = Native.SetWinEventHook(Native.EVENT_SYSTEM_FOREGROUND, Native.EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, fgProc, 0, 0,
+                    Native.WINEVENT_OUTOFCONTEXT | Native.WINEVENT_SKIPOWNPROCESS);
+            }
+            catch (Exception ex) { Store.Log("전경 창 감시 등록 실패: " + ex.Message); }
 
             watchdog = new System.Windows.Forms.Timer();
             watchdog.Interval = 3000;
@@ -409,7 +445,6 @@ namespace DeskFolder
                     }
                     OpenForm(d);
                 }
-                else f.CheckOwner();
             }
         }
 
@@ -436,6 +471,7 @@ namespace DeskFolder
             Store.SaveNow();
             if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; }
             if (msg != null) { msg.Release(); msg = null; }
+            if (fgHook != IntPtr.Zero) { try { Native.UnhookWinEvent(fgHook); } catch { } fgHook = IntPtr.Zero; }
             SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
             SystemEvents.SessionEnding -= OnSessionEnding;
         }

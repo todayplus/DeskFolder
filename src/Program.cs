@@ -7,8 +7,8 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("바탕화면 바로가기를 갤럭시 폴더처럼 묶어 주는 앱")]
 [assembly: AssemblyProduct("DeskFolder")]
 [assembly: AssemblyCopyright("© 2026 jkwoo")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyVersion("1.1.2.0")]
+[assembly: AssemblyFileVersion("1.1.2.0")]
 
 namespace DeskFolder
 {

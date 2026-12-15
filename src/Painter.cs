@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -129,6 +130,65 @@ namespace DeskFolder
     {
         public static string FontName = "Malgun Gothic";
         public static readonly Color Accent = Color.FromArgb(255, 64, 140, 255);
+
+        // ───── 이름 줄바꿈: 단어(띄어쓰기) 단위로 나누고, 넘치면 … 로 줄임 ─────
+        static readonly StringFormat measureFmt = (StringFormat)StringFormat.GenericTypographic.Clone();
+        static readonly Dictionary<string, string[]> wrapCache = new Dictionary<string, string[]>();
+
+        static float TextW(Graphics g, string s, Font f)
+        {
+            return g.MeasureString(s, f, PointF.Empty, measureFmt).Width;
+        }
+
+        public static string[] WrapLabel(Graphics g, string text, Font f, float maxW, int maxLines)
+        {
+            string key = text + "\u0001" + f.Name + "|" + f.Size + "|" + (int)maxW + "|" + maxLines;
+            string[] cached;
+            if (wrapCache.TryGetValue(key, out cached)) return cached;
+            List<string> lines = new List<string>();
+            List<string> words = new List<string>(text.Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries));
+            string cur = "";
+            int i = 0;
+            while (i < words.Count && lines.Count < maxLines)
+            {
+                string trial = cur.Length == 0 ? words[i] : cur + " " + words[i];
+                if (TextW(g, trial, f) <= maxW) { cur = trial; i++; continue; }
+                if (cur.Length > 0) { lines.Add(cur); cur = ""; continue; }
+                // 한 단어가 한 줄보다 길면 글자 단위로 나눈다
+                string w = words[i];
+                int n = 1;
+                while (n < w.Length && TextW(g, w.Substring(0, n + 1), f) <= maxW) n++;
+                lines.Add(w.Substring(0, n));
+                if (n >= w.Length) i++; else words[i] = w.Substring(n);
+            }
+            bool overflow = i < words.Count;
+            if (cur.Length > 0) lines.Add(cur);
+            if (overflow && lines.Count > 0)
+            {
+                string last = lines[lines.Count - 1];
+                while (last.Length > 0 && TextW(g, last + "…", f) > maxW) last = last.Substring(0, last.Length - 1);
+                lines[lines.Count - 1] = last.TrimEnd(new char[] { ' ' }) + "…";
+            }
+            string[] res = lines.ToArray();
+            if (wrapCache.Count > 2000) wrapCache.Clear();
+            wrapCache[key] = res;
+            return res;
+        }
+
+        public static void DrawLabel(Graphics g, string text, Font f, Brush b, RectangleF r, int maxLines)
+        {
+            string[] lines = WrapLabel(g, text ?? "", f, r.Width - 2, maxLines);
+            float lh = f.GetHeight(g);
+            using (StringFormat sf = new StringFormat())
+            {
+                sf.Alignment = StringAlignment.Center;
+                sf.LineAlignment = StringAlignment.Near;
+                sf.FormatFlags = StringFormatFlags.NoWrap;
+                sf.Trimming = StringTrimming.None;
+                for (int i = 0; i < lines.Length; i++)
+                    g.DrawString(lines[i], f, b, new RectangleF(r.X - 6, r.Y + i * lh, r.Width + 12, lh + 2), sf);
+            }
+        }
 
         public static Color BaseColor(FolderData f) { return Color.FromArgb(255, Color.FromArgb(f.ColorArgb)); }
         public static bool IsLight(Color c) { return (0.299 * c.R + 0.587 * c.G + 0.114 * c.B) > 165; }
@@ -292,7 +352,7 @@ namespace DeskFolder
                         }
                         ItemData it = f.Items[i];
                         DrawIcon(g, icon(it), L.IconRect(cell), i == vs.Dragging ? 0.3f : 1f);
-                        g.DrawString(it.Name, lf, lb, L.LabelRect(cell), sf);
+                        DrawLabel(g, it.Name, lf, lb, L.LabelRect(cell), 2);
                     }
                 }
                 g.Clip = oldClip;
@@ -426,10 +486,10 @@ namespace DeskFolder
                     sf.Trimming = StringTrimming.EllipsisCharacter;
                     sf.FormatFlags = StringFormatFlags.LineLimit;
                     RectangleF lr2 = lr; lr2.Offset(1f * s, 1f * s);
-                    g.DrawString(f.Name, lf, sh, lr2, sf);
+                    DrawLabel(g, f.Name, lf, sh, lr2, 2);
                     RectangleF lr3 = lr; lr3.Offset(0, 1f * s);
-                    g.DrawString(f.Name, lf, sh, lr3, sf);
-                    g.DrawString(f.Name, lf, wb, lr, sf);
+                    DrawLabel(g, f.Name, lf, sh, lr3, 2);
+                    DrawLabel(g, f.Name, lf, wb, lr, 2);
                 }
             }
             return bmp;

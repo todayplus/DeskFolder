@@ -84,7 +84,6 @@ namespace DeskFolder
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            ApplyDesktopOwner();
             Render();
         }
 
@@ -119,21 +118,27 @@ namespace DeskFolder
 
         // ───────────── 바탕화면 붙이기 / 위치 ─────────────
 
-        public void ApplyDesktopOwner()
+        const uint LayerFlags = Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER;
+
+        // 바탕화면이 앞에 나오면(Win+D, 바탕화면 클릭) 잠시 맨 위에 두어 보이게 하고,
+        // 다른 프로그램을 쓰기 시작하면 그 창 뒤로 내린다.
+        public void SetDesktopLayer(bool desktopShown, IntPtr fg)
         {
-            if (!IsHandleCreated) return;
-            IntPtr owner = IntPtr.Zero;
-            if (Data.AttachToDesktop && !Data.TopMost) owner = Native.FindDesktopHost();
-            Native.SetWindowLongPtr(Handle, Native.GWL_HWNDPARENT, owner);
+            if (!IsHandleCreated || IsDisposed || !Visible || !Data.AttachToDesktop || Data.TopMost) return;
+            if (desktopShown)
+            {
+                Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0, LayerFlags);
+            }
+            else
+            {
+                Native.SetWindowPos(Handle, Native.HWND_NOTOPMOST, 0, 0, 0, 0, LayerFlags);
+                if (fg != IntPtr.Zero && !Native.IsTopmost(fg)) Native.SetWindowPos(Handle, fg, 0, 0, 0, 0, LayerFlags);
+            }
         }
 
-        // 탐색기 재시작 등으로 바탕화면 창이 바뀌었으면 다시 붙인다
-        public void CheckOwner()
+        void DropDesktopLayer()
         {
-            if (!IsHandleCreated || !Data.AttachToDesktop || Data.TopMost) return;
-            IntPtr cur = Native.GetWindowLongPtr(Handle, Native.GWL_HWNDPARENT);
-            IntPtr want = Native.FindDesktopHost();
-            if (want != IntPtr.Zero && cur != want) Native.SetWindowLongPtr(Handle, Native.GWL_HWNDPARENT, want);
+            if (IsHandleCreated && !Data.TopMost) Native.SetWindowPos(Handle, Native.HWND_NOTOPMOST, 0, 0, 0, 0, LayerFlags);
         }
 
         Size ExpandedSize()
@@ -1055,7 +1060,7 @@ namespace DeskFolder
             m.Items.Add(CI("다른 곳을 클릭하면 자동으로 접기", Data.AutoCollapse, delegate { Data.AutoCollapse = !Data.AutoCollapse; Store.SaveSoon(); }));
             m.Items.Add(CI("앱 실행 후 자동으로 접기", Data.CollapseAfterLaunch, delegate { Data.CollapseAfterLaunch = !Data.CollapseAfterLaunch; Store.SaveSoon(); }));
             m.Items.Add(CI("항상 위에 표시", Data.TopMost, delegate { SetTopMost(!Data.TopMost); }));
-            m.Items.Add(CI("바탕화면에 붙이기 (Win+D에도 보이기)", Data.AttachToDesktop, delegate { Data.AttachToDesktop = !Data.AttachToDesktop; ApplyDesktopOwner(); Store.SaveSoon(); }));
+            m.Items.Add(CI("바탕화면에 붙이기 (Win+D에도 보이기)", Data.AttachToDesktop, delegate { Data.AttachToDesktop = !Data.AttachToDesktop; if (!Data.AttachToDesktop) DropDesktopLayer(); Store.SaveSoon(); }));
             m.Items.Add(CI("위치·크기 잠금", Data.Locked, delegate { Data.Locked = !Data.Locked; Render(); Store.SaveSoon(); }));
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add(MI("새 폴더 만들기", delegate { ctx.CreateFolder(Bounds, true); }));
@@ -1287,7 +1292,6 @@ namespace DeskFolder
         void SetTopMost(bool on)
         {
             Data.TopMost = on;
-            ApplyDesktopOwner();
             TopMost = on;
             Store.SaveSoon();
         }
