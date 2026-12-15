@@ -13,7 +13,7 @@ namespace DeskFolder
     // 앱 전체: 폴더 창들, 트레이 아이콘, 단축키, 탐색기 재시작 대응
     internal class AppContext : ApplicationContext
     {
-        public const string Version = "1.1.3";
+        public const string Version = "1.1.4";
         public float Scale = 1f;
         public bool InternalDrop;
         readonly List<FolderForm> forms = new List<FolderForm>();

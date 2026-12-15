@@ -84,7 +84,8 @@ namespace DeskFolder
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            Render();
+            try { Render(); }
+            catch (Exception ex) { Store.Log("첫 화면 그리기 실패(" + Data.Name + "): " + ex); }
         }
 
         protected override void OnPaintBackground(PaintEventArgs e) { }

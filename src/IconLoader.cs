@@ -209,55 +209,78 @@ namespace DeskFolder
             }
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        struct BITMAP { public int bmType, bmWidth, bmHeight, bmWidthBytes; public ushort bmPlanes, bmBitsPixel; public IntPtr bmBits; }
+        [DllImport("gdi32.dll")] static extern int GetObject(IntPtr h, int size, ref BITMAP bm);
+        [DllImport("gdi32.dll")] static extern int GetDIBits(IntPtr hdc, IntPtr hbm, uint start, uint lines, [Out] byte[] bits, IntPtr bmi, uint usage);
+
+        // 셸이 준 HBITMAP의 픽셀을 GetDIBits로 '위에서 아래 순서, 32비트'로 받아 온다.
+        // (예전에는 GDI+ 비트맵 메모리를 한 번에 복사했는데, 줄이 아래→위로 저장된 경우 메모리 밖을 읽어 앱이 꺼지거나 아이콘이 깨졌다)
         static Bitmap FromHBitmap(IntPtr hbm)
         {
-            Bitmap src = Image.FromHbitmap(hbm);
+            BITMAP bm = new BITMAP();
+            if (GetObject(hbm, Marshal.SizeOf(typeof(BITMAP)), ref bm) == 0) return null;
+            int w = bm.bmWidth, h = Math.Abs(bm.bmHeight);
+            if (w <= 0 || h <= 0 || w > 1024 || h > 1024) return null;
+            byte[] buf = new byte[w * h * 4];
+            IntPtr bmi = Marshal.AllocHGlobal(40 + 1024); // BITMAPINFOHEADER + 여유 공간
+            IntPtr dc = Native.GetDC(IntPtr.Zero);
             try
             {
-                if (Image.GetPixelFormatSize(src.PixelFormat) < 32) return new Bitmap(src);
-                int w = src.Width, h = src.Height;
-                Rectangle r = new Rectangle(0, 0, w, h);
-                BitmapData d = src.LockBits(r, ImageLockMode.ReadOnly, src.PixelFormat);
-                byte[] buf;
-                int stride;
-                try
-                {
-                    stride = d.Stride;
-                    buf = new byte[Math.Abs(stride) * h];
-                    Marshal.Copy(d.Scan0, buf, 0, buf.Length);
-                }
-                finally { src.UnlockBits(d); }
-
-                bool hasAlpha = false, premult = true;
-                for (int i = 0; i + 3 < buf.Length; i += 4)
-                {
-                    byte a = buf[i + 3];
-                    if (a != 0) hasAlpha = true;
-                    if (buf[i] > a || buf[i + 1] > a || buf[i + 2] > a) premult = false;
-                }
-                if (!hasAlpha) return new Bitmap(src);
-                if (premult)
-                {
-                    for (int i = 0; i + 3 < buf.Length; i += 4)
-                    {
-                        int a = buf[i + 3];
-                        if (a == 0 || a == 255) continue;
-                        buf[i] = (byte)Math.Min(255, buf[i] * 255 / a);
-                        buf[i + 1] = (byte)Math.Min(255, buf[i + 1] * 255 / a);
-                        buf[i + 2] = (byte)Math.Min(255, buf[i + 2] * 255 / a);
-                    }
-                }
-                Bitmap res = new Bitmap(w, h, PixelFormat.Format32bppArgb);
-                BitmapData rd = res.LockBits(r, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
-                try
-                {
-                    for (int y = 0; y < h; y++)
-                        Marshal.Copy(buf, y * Math.Abs(stride), new IntPtr(rd.Scan0.ToInt64() + (long)y * rd.Stride), w * 4);
-                }
-                finally { res.UnlockBits(rd); }
-                return res;
+                for (int i = 0; i < 40 + 1024; i += 4) Marshal.WriteInt32(bmi, i, 0);
+                Marshal.WriteInt32(bmi, 0, 40);   // biSize
+                Marshal.WriteInt32(bmi, 4, w);    // biWidth
+                Marshal.WriteInt32(bmi, 8, -h);   // biHeight: 음수 = 위에서 아래 순서
+                Marshal.WriteInt16(bmi, 12, 1);   // biPlanes
+                Marshal.WriteInt16(bmi, 14, 32);  // biBitCount, biCompression = BI_RGB(0)
+                if (GetDIBits(dc, hbm, 0, (uint)h, buf, bmi, 0) == 0) return null;
             }
-            finally { src.Dispose(); }
+            finally
+            {
+                Native.ReleaseDC(IntPtr.Zero, dc);
+                Marshal.FreeHGlobal(bmi);
+            }
+            return BitmapFromBgra(buf, w, h, bm.bmBitsPixel >= 32);
+        }
+
+        // BGRA 바이트(위에서 아래, 줄마다 w*4바이트)를 투명도 있는 비트맵으로
+        public static Bitmap BitmapFromBgra(byte[] buf, int w, int h, bool mayHaveAlpha)
+        {
+            bool hasAlpha = false, premult = true;
+            if (mayHaveAlpha)
+            {
+                for (int i = 3; i < buf.Length; i += 4)
+                {
+                    byte a = buf[i];
+                    if (a != 0) hasAlpha = true;
+                    if (buf[i - 3] > a || buf[i - 2] > a || buf[i - 1] > a) premult = false;
+                }
+            }
+            if (!hasAlpha)
+            {
+                for (int i = 3; i < buf.Length; i += 4) buf[i] = 255; // 알파가 없는 그림은 불투명
+            }
+            else if (premult)
+            {
+                for (int i = 3; i < buf.Length; i += 4)
+                {
+                    int a = buf[i];
+                    if (a == 0 || a == 255) continue;
+                    buf[i - 3] = (byte)Math.Min(255, buf[i - 3] * 255 / a);
+                    buf[i - 2] = (byte)Math.Min(255, buf[i - 2] * 255 / a);
+                    buf[i - 1] = (byte)Math.Min(255, buf[i - 1] * 255 / a);
+                }
+            }
+            Bitmap res = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+            BitmapData rd = res.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                // 줄마다 따로 복사(Stride가 음수여도 맞게 동작)
+                for (int y = 0; y < h; y++)
+                    Marshal.Copy(buf, y * w * 4, new IntPtr(rd.Scan0.ToInt64() + (long)y * rd.Stride), w * 4);
+            }
+            finally { res.UnlockBits(rd); }
+            return res;
         }
 
         static Bitmap LoadAssociated(string path)
