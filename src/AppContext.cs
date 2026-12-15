@@ -13,7 +13,7 @@ namespace DeskFolder
     // 앱 전체: 폴더 창들, 트레이 아이콘, 단축키, 탐색기 재시작 대응
     internal class AppContext : ApplicationContext
     {
-        public const string Version = "1.1.5";
+        public const string Version = "1.1.6";
         public float Scale = 1f;
         public bool InternalDrop;
         readonly List<FolderForm> forms = new List<FolderForm>();
@@ -21,6 +21,8 @@ namespace DeskFolder
         MsgWindow msg;
         System.Windows.Forms.Timer watchdog;
         SynchronizationContext sync;
+        int uiThreadId;
+        bool offThreadLogged;
         bool allHidden;
         Icon appIcon;
         Native.WinEventDelegate fgProc; // 가비지 수집되지 않도록 붙잡아 둔다
@@ -55,13 +57,18 @@ namespace DeskFolder
 
         public AppContext(bool fromStartup)
         {
+            // 가장 먼저: 나중에 실행할 일(메뉴 동작 등)을 UI 스레드로 보내는 통로를 직접 만든다.
+            // (SynchronizationContext.Current를 그대로 쓰면, Screen 등이 먼저 끼워 넣은 '작업용 스레드로 보내는' 통로가
+            //  잡혀 메뉴 동작이 다른 스레드에서 실행되고 오류가 났다)
+            uiThreadId = Thread.CurrentThread.ManagedThreadId;
+            sync = new WindowsFormsSynchronizationContext();
+            SynchronizationContext.SetSynchronizationContext(sync);
+
             using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) Scale = Math.Max(1f, g.DpiX / 96f);
             Store.Init();
             Store.Log("시작 v" + Version + (fromStartup ? " (윈도우 시작 시 자동 실행)" : "") + " · 폴더 " + Store.Config.Folders.Count +
                 "개 · 화면 " + Screen.PrimaryScreen.Bounds.Width + "x" + Screen.PrimaryScreen.Bounds.Height + " · 배율 " + Scale);
             appIcon = LoadAppIcon();
-            sync = SynchronizationContext.Current;
-            if (sync == null) { sync = new WindowsFormsSynchronizationContext(); SynchronizationContext.SetSynchronizationContext(sync); }
 
             bool firstRun = !Store.Config.FirstRunDone;
             if (Store.Config.Folders.Count == 0) CreateDefaultFolder();
@@ -99,6 +106,7 @@ namespace DeskFolder
             foreach (FolderForm f in forms)
                 shown.Add(f.Data.Name + (f.IsHandleCreated && f.Visible ? " " + f.Bounds : " (표시 안 됨)"));
             Store.Log("폴더 창: " + string.Join(" / ", shown.ToArray()));
+            Defer(delegate { Store.Log("UI 스레드 전달 확인: " + (Thread.CurrentThread.ManagedThreadId == uiThreadId ? "정상" : "비정상")); });
 
             if (Store.StartupEnabled) Store.StartupEnabled = true; // 실행 파일을 옮겼어도 시작 프로그램 경로를 지금 위치로 맞춤
 
@@ -287,6 +295,11 @@ namespace DeskFolder
         {
             sync.Post(delegate
             {
+                if (Thread.CurrentThread.ManagedThreadId != uiThreadId && !offThreadLogged)
+                {
+                    offThreadLogged = true;
+                    Store.Log("경고: 나중 실행 작업이 UI 스레드가 아닌 곳에서 실행됨");
+                }
                 try { a(); }
                 catch (Exception ex) { Store.Log(ex.ToString()); Dialogs.Info(null, "오류가 발생했습니다.\n" + ex.Message); }
             }, null);
