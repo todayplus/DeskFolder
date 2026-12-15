@@ -13,7 +13,7 @@ namespace DeskFolder
     // 앱 전체: 폴더 창들, 트레이 아이콘, 단축키, 탐색기 재시작 대응
     internal class AppContext : ApplicationContext
     {
-        public const string Version = "1.1.4";
+        public const string Version = "1.1.5";
         public float Scale = 1f;
         public bool InternalDrop;
         readonly List<FolderForm> forms = new List<FolderForm>();
@@ -260,6 +260,26 @@ namespace DeskFolder
             ToolStripMenuItem mi = new ToolStripMenuItem(text);
             if (onClick != null) mi.Click += delegate { Defer(onClick); };
             return mi;
+        }
+
+        // 닫힌 메뉴를 몇 초 뒤에 정리(바로 지우면 하위 메뉴를 다루던 윈도우가 지워진 메뉴를 건드려 오류가 난다)
+        public void DisposeMenuLater(ContextMenuStrip m)
+        {
+            System.Windows.Forms.Timer t = new System.Windows.Forms.Timer();
+            t.Interval = 5000;
+            t.Tick += delegate
+            {
+                t.Stop();
+                t.Dispose();
+                try
+                {
+                    if (m.IsDisposed) return;
+                    if (m.Visible) { DisposeMenuLater(m); return; } // 아직 열려 있으면 다음에
+                    m.Dispose();
+                }
+                catch (Exception ex) { Store.Log("메뉴 정리 오류: " + ex.Message); }
+            };
+            t.Start();
         }
 
         // 지금 처리 중인 메시지(메뉴 클릭 등)가 끝난 뒤 실행

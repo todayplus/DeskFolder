@@ -925,11 +925,9 @@ namespace DeskFolder
             suppressAutoCollapse++;
             m.Closed += delegate
             {
-                ctx.Defer(delegate
-                {
-                    suppressAutoCollapse--;
-                    m.Dispose();
-                });
+                ctx.Defer(delegate { suppressAutoCollapse--; });
+                // 닫힌 직후에도 윈도우가 하위 메뉴(색상·정렬 등)를 잠깐 더 다루므로, 몇 초 뒤에 정리한다
+                ctx.DisposeMenuLater(m);
             };
             return m;
         }
