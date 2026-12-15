@@ -1,0 +1,488 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Reflection;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace DeskFolder
+{
+    // 앱 전체: 폴더 창들, 트레이 아이콘, 단축키, 탐색기 재시작 대응
+    internal class AppContext : ApplicationContext
+    {
+        public const string Version = "1.1.0";
+        public float Scale = 1f;
+        public bool InternalDrop;
+        readonly List<FolderForm> forms = new List<FolderForm>();
+        NotifyIcon tray;
+        MsgWindow msg;
+        System.Windows.Forms.Timer watchdog;
+        SynchronizationContext sync;
+        bool allHidden;
+        Icon appIcon;
+
+        public AppContext()
+        {
+            using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) Scale = Math.Max(1f, g.DpiX / 96f);
+            Store.Init();
+            appIcon = LoadAppIcon();
+            sync = SynchronizationContext.Current;
+            if (sync == null) { sync = new WindowsFormsSynchronizationContext(); SynchronizationContext.SetSynchronizationContext(sync); }
+
+            bool firstRun = !Store.Config.FirstRunDone;
+            if (Store.Config.Folders.Count == 0) CreateDefaultFolder();
+            foreach (FolderData f in Store.Config.Folders.ToArray()) OpenForm(f);
+
+            tray = new NotifyIcon();
+            tray.Icon = appIcon;
+            tray.Text = "바탕화면 폴더";
+            tray.ContextMenuStrip = new ContextMenuStrip();
+            tray.ContextMenuStrip.Font = new Font(Painter.FontName, 9.5f);
+            tray.ContextMenuStrip.Opening += delegate { FillTrayMenu(tray.ContextMenuStrip); };
+            FillTrayMenu(tray.ContextMenuStrip);
+            tray.MouseClick += delegate (object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) BringAllToFront(); };
+            tray.Visible = true;
+
+            msg = new MsgWindow(this);
+
+            watchdog = new System.Windows.Forms.Timer();
+            watchdog.Interval = 3000;
+            watchdog.Tick += delegate { Watchdog(); };
+            watchdog.Start();
+
+            SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
+            SystemEvents.SessionEnding += OnSessionEnding;
+            Application.ApplicationExit += delegate { Cleanup(); };
+
+            if (firstRun)
+            {
+                Store.Config.FirstRunDone = true;
+                Store.SaveSoon();
+                tray.ShowBalloonTip(6000, "바탕화면 폴더",
+                    "바탕화면의 바로가기 아이콘을 폴더로 끌어다 놓으세요.\n폴더를 오른쪽 클릭하면 메뉴가 열립니다.", ToolTipIcon.Info);
+            }
+        }
+
+        static Icon LoadAppIcon()
+        {
+            try
+            {
+                Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("DeskFolder.app.ico");
+                if (s != null) return new Icon(s, SystemInformation.SmallIconSize);
+            }
+            catch { }
+            try { return Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
+            catch { return SystemIcons.Application; }
+        }
+
+        void CreateDefaultFolder()
+        {
+            FolderData f = new FolderData();
+            f.Name = "내 폴더";
+            Size sz = FolderLayout.SizeFor(f, 4, 2, Scale);
+            f.Width = sz.Width; f.Height = sz.Height;
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            f.X = wa.Left + (int)(120 * Scale);
+            f.Y = wa.Top + (int)(80 * Scale);
+            Store.Config.Folders.Add(f);
+            Store.SaveSoon();
+        }
+
+        FolderForm OpenForm(FolderData f)
+        {
+            FolderForm ff = new FolderForm(this, f);
+            forms.Add(ff);
+            if (!allHidden) ff.Show();
+            return ff;
+        }
+
+        public FolderForm FormFor(FolderData d)
+        {
+            foreach (FolderForm f in forms) if (f.Data == d && !f.IsDisposed) return f;
+            return null;
+        }
+
+        string NextFolderName()
+        {
+            for (int i = 1; ; i++)
+            {
+                string n = i == 1 ? "새 폴더" : "새 폴더 " + i;
+                bool used = false;
+                foreach (FolderData f in Store.Config.Folders) if (f.Name == n) { used = true; break; }
+                if (!used) return n;
+            }
+        }
+
+        public FolderData CreateFolder(Rectangle near, bool askName)
+        {
+            FolderData f = new FolderData();
+            f.Name = NextFolderName();
+            Size sz = FolderLayout.SizeFor(f, 4, 2, Scale);
+            f.Width = sz.Width; f.Height = sz.Height;
+            if (near.Width > 0)
+            {
+                Rectangle wa = Screen.FromRectangle(near).WorkingArea;
+                int gap = (int)(16 * Scale);
+                f.X = near.Right + gap; f.Y = near.Top;
+                if (f.X + sz.Width > wa.Right) { f.X = near.Left - gap - sz.Width; }
+                if (f.X < wa.Left) { f.X = near.Left + (int)(40 * Scale); f.Y = near.Top + (int)(40 * Scale); }
+            }
+            else
+            {
+                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+                int k = Store.Config.Folders.Count % 6;
+                f.X = wa.Left + (int)((160 + 36 * k) * Scale);
+                f.Y = wa.Top + (int)((110 + 36 * k) * Scale);
+            }
+            Store.Config.Folders.Add(f);
+            FolderForm ff = OpenForm(f);
+            Store.SaveSoon();
+            if (askName && ff != null)
+            {
+                ff.PopToFront();
+                ff.RenameFolder();
+            }
+            return f;
+        }
+
+        public void DeleteFolder(FolderForm form, bool takeOut)
+        {
+            FolderData d = form.Data;
+            List<string> errors = new List<string>();
+            foreach (ItemData it in d.Items.ToArray())
+            {
+                try
+                {
+                    if (takeOut) Shell.MoveOutToDesktop(it);
+                    else if (it.Owned) Shell.Recycle(it.Path);
+                    Shell.RemoveCustomIcon(it);
+                }
+                catch (Exception ex) { errors.Add(it.Name + ": " + ex.Message); }
+            }
+            Store.Config.Folders.Remove(d);
+            forms.Remove(form);
+            form.ClosingByUser = true;
+            form.Close();
+            form.Dispose();
+            Store.SaveNow();
+            if (errors.Count > 0)
+                Dialogs.Info(null, "일부 항목을 처리하지 못했습니다.\n\n" + string.Join("\n", errors.ToArray()));
+        }
+
+        // 끌어 놓기로 항목 옮기기 (key = 폴더Id|항목Id)
+        public void MoveItem(string key, FolderForm target, int insertAt)
+        {
+            if (string.IsNullOrEmpty(key)) return;
+            string[] parts = key.Split('|');
+            if (parts.Length != 2) return;
+            FolderData src = Store.Config.Folders.Find(x => x.Id == parts[0]);
+            if (src == null) return;
+            ItemData it = src.Items.Find(x => x.Id == parts[1]);
+            if (it == null) return;
+            int old = src.Items.IndexOf(it);
+            src.Items.RemoveAt(old);
+            if (src == target.Data && old < insertAt) insertAt--;
+            insertAt = Math.Max(0, Math.Min(target.Data.Items.Count, insertAt));
+            target.Data.Items.Insert(insertAt, it);
+            FolderForm sf = FormFor(src);
+            if (sf != null && sf != target) sf.ItemsChanged();
+            target.ItemsChanged();
+        }
+
+        public void MoveItemTo(ItemData it, FolderData from, FolderData to)
+        {
+            if (from == to || !from.Items.Contains(it)) return;
+            from.Items.Remove(it);
+            to.Items.Add(it);
+            FolderForm a = FormFor(from), b = FormFor(to);
+            if (a != null) a.ItemsChanged();
+            if (b != null) b.ItemsChanged();
+        }
+
+        // ───────────── 트레이 메뉴 ─────────────
+
+        ToolStripMenuItem MI(string text, Action onClick)
+        {
+            ToolStripMenuItem mi = new ToolStripMenuItem(text);
+            if (onClick != null) mi.Click += delegate { Defer(onClick); };
+            return mi;
+        }
+
+        // 지금 처리 중인 메시지(메뉴 클릭 등)가 끝난 뒤 실행
+        public void Defer(Action a)
+        {
+            sync.Post(delegate
+            {
+                try { a(); }
+                catch (Exception ex) { Store.Log(ex.ToString()); Dialogs.Info(null, "오류가 발생했습니다.\n" + ex.Message); }
+            }, null);
+        }
+
+        void FillTrayMenu(ContextMenuStrip m)
+        {
+            m.Items.Clear();
+            m.ShowImageMargin = false;
+            m.ShowCheckMargin = true;
+            ToolStripMenuItem head = MI("바탕화면 폴더 " + Version, null);
+            head.Enabled = false;
+            m.Items.Add(head);
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add(MI("새 폴더 만들기", delegate { CreateFolder(Rectangle.Empty, true); }));
+            m.Items.Add(MI("모든 폴더 앞으로 가져오기" + (msg != null && msg.HotkeyOk ? "  (Ctrl+Alt+F)" : ""), delegate { BringAllToFront(); }));
+            m.Items.Add(MI("모든 폴더 펼치기", delegate { foreach (FolderForm f in forms.ToArray()) if (!f.IsDisposed) f.SetCollapsed(false, true); }));
+            m.Items.Add(MI("모든 폴더 접기", delegate { foreach (FolderForm f in forms.ToArray()) if (!f.IsDisposed) f.SetCollapsed(true, false); }));
+            ToolStripMenuItem hide = MI("폴더 숨기기", delegate { SetAllHidden(!allHidden); });
+            hide.Checked = allHidden;
+            m.Items.Add(hide);
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add(BuildSettingsMenu());
+            m.Items.Add(MI("아이콘 새로 고침", delegate { IconLoader.Clear(); foreach (FolderForm f in forms) if (!f.IsDisposed) f.Render(); }));
+            m.Items.Add(MI("사용법", delegate { ShowHelp(); }));
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add(MI("끝내기", delegate { ExitApp(); }));
+        }
+
+        public ToolStripMenuItem BuildSettingsMenu()
+        {
+            ToolStripMenuItem s = new ToolStripMenuItem("환경설정");
+            ToolStripMenuItem a = MI("윈도우 시작 시 자동 실행", delegate { Store.StartupEnabled = !Store.StartupEnabled; });
+            a.Checked = Store.StartupEnabled;
+            ToolStripMenuItem b = MI("바탕화면 바로가기를 넣으면 원본 옮기기 (바탕화면 정리)", delegate { Store.Config.MoveShortcutsOnDrop = !Store.Config.MoveShortcutsOnDrop; Store.SaveSoon(); });
+            b.Checked = Store.Config.MoveShortcutsOnDrop;
+            ToolStripMenuItem c = MI("한 번 클릭으로 실행", delegate { Store.Config.SingleClickLaunch = !Store.Config.SingleClickLaunch; Store.SaveSoon(); });
+            c.Checked = Store.Config.SingleClickLaunch;
+            s.DropDownItems.Add(a);
+            s.DropDownItems.Add(b);
+            s.DropDownItems.Add(c);
+            s.DropDownItems.Add(new ToolStripSeparator());
+            s.DropDownItems.Add(MI("백업 파일로 내보내기...", delegate { ExportBackup(); }));
+            s.DropDownItems.Add(MI("백업 파일에서 복원...", delegate { ImportBackup(); }));
+            s.DropDownItems.Add(new ToolStripSeparator());
+            s.DropDownItems.Add(MI("데이터 폴더 열기", delegate { try { Process.Start("explorer.exe", "\"" + Store.DataDir + "\""); } catch { } }));
+            return s;
+        }
+
+        // ───────────── 백업 · 복원 ─────────────
+
+        void ExportBackup()
+        {
+            using (SaveFileDialog dlg = new SaveFileDialog())
+            {
+                dlg.Title = "폴더 구성 백업 파일 저장";
+                dlg.Filter = "바탕화면 폴더 백업 (*.zip)|*.zip";
+                dlg.FileName = "바탕화면폴더_백업_" + DateTime.Now.ToString("yyyyMMdd") + ".zip";
+                dlg.InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+                if (dlg.ShowDialog() != DialogResult.OK) return;
+                try
+                {
+                    Backup.Export(dlg.FileName);
+                    Dialogs.Info(null, "백업 파일을 저장했습니다.\n" + dlg.FileName +
+                        "\n\n다른 PC에서는 환경설정 → '백업 파일에서 복원'으로 불러오면 됩니다.");
+                }
+                catch (Exception ex)
+                {
+                    Store.Log("백업 실패: " + ex);
+                    Dialogs.Info(null, "백업하지 못했습니다.\n" + ex.Message);
+                }
+            }
+        }
+
+        void ImportBackup()
+        {
+            string path;
+            using (OpenFileDialog dlg = new OpenFileDialog())
+            {
+                dlg.Title = "복원할 백업 파일 고르기";
+                dlg.Filter = "바탕화면 폴더 백업 (*.zip)|*.zip";
+                dlg.InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+                if (dlg.ShowDialog() != DialogResult.OK) return;
+                path = dlg.FileName;
+            }
+            int count;
+            try { count = Backup.Peek(path); }
+            catch (Exception ex)
+            {
+                Dialogs.Info(null, "백업 파일을 열지 못했습니다.\n" + ex.Message);
+                return;
+            }
+            DialogResult r = MessageBox.Show(
+                "백업 파일에 폴더 " + count + "개가 들어 있습니다.\n\n" +
+                "예 : 지금 폴더 구성을 백업 내용으로 바꾸기\n" +
+                "아니요 : 지금 폴더들은 두고 백업 폴더를 더하기\n" +
+                "취소 : 그만두기\n\n" +
+                "어느 쪽이든 지금 구성은 먼저 데이터 폴더의 Backups에 자동으로 저장됩니다.",
+                Dialogs.AppTitle, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+            if (r == DialogResult.Cancel) return;
+            try
+            {
+                int n = Backup.Import(path, r == DialogResult.No);
+                ReloadForms();
+                Dialogs.Info(null, "폴더 " + n + "개를 " + (r == DialogResult.No ? "더했습니다." : "복원했습니다."));
+            }
+            catch (Exception ex)
+            {
+                Store.Log("복원 실패: " + ex);
+                ReloadForms();
+                Dialogs.Info(null, "복원하지 못했습니다.\n" + ex.Message + "\n\n복원 전 구성은 데이터 폴더의 Backups에 있습니다.");
+            }
+        }
+
+        void ReloadForms()
+        {
+            foreach (FolderForm f in forms.ToArray())
+            {
+                f.ClosingByUser = true;
+                try { f.Close(); f.Dispose(); } catch { }
+            }
+            forms.Clear();
+            IconLoader.Clear();
+            foreach (FolderData d in Store.Config.Folders.ToArray()) OpenForm(d);
+        }
+
+        void ShowHelp()
+        {
+            Dialogs.Info(null,
+                "바탕화면 폴더 " + Version + "\n\n" +
+                "• 바탕화면 아이콘을 폴더로 끌어다 놓으면 폴더에 들어갑니다.\n" +
+                "• 폴더 안 아이콘을 더블클릭하면 실행됩니다.\n" +
+                "• 테두리나 오른쪽 아래 모서리를 끌면 크기가 바뀝니다.\n" +
+                "• 빈 곳이나 제목 줄을 끌면 폴더가 움직입니다.\n" +
+                "• 접기(왼쪽 위 ⌄)를 누르면 갤럭시 폴더처럼 아이콘으로 접히고, 누르면 다시 펼쳐집니다.\n" +
+                "• 제목을 더블클릭하면 폴더 이름을 바꿉니다.\n" +
+                "• 아이콘을 다른 폴더로 끌면 옮겨지고, 바탕화면으로 끌면 꺼내집니다.\n" +
+                "• 폴더나 아이콘을 오른쪽 클릭하면 색상·크기·정렬 등 메뉴가 나옵니다.\n" +
+                "• 폴더 메뉴의 '마우스를 올리면 펼치기'를 켜면 올려 두기만 해도 열리고, 벗어나면 접힙니다.\n" +
+                "• 아이콘 오른쪽 클릭 → '아이콘 바꾸기'로 원하는 그림을 쓸 수 있습니다.\n" +
+                "• 정렬 → '자주 쓰는 순'은 실행 횟수대로 늘어놓습니다(자동 정렬도 가능).\n" +
+                "• 환경설정 → '백업 파일로 내보내기/복원'으로 다른 PC에서 같은 구성을 씁니다.\n\n" +
+                "단축키: Enter 실행 · F2 이름 바꾸기 · Del 삭제 · Esc 접기 · 화살표 선택\n" +
+                "Ctrl+Alt+F 모든 폴더 앞으로\n\n" +
+                "설정 저장 위치: " + Store.DataDir + "\n\n© 2026 jkwoo");
+        }
+
+        // ───────────── 전체 제어 ─────────────
+
+        public void BringAllToFront()
+        {
+            if (allHidden) SetAllHidden(false);
+            FolderForm last = null;
+            foreach (FolderForm f in forms)
+            {
+                if (f.IsDisposed) continue;
+                f.PopToFront();
+                last = f;
+            }
+            if (last != null) { try { last.Activate(); } catch { } }
+        }
+
+        public void PostBringToFront()
+        {
+            sync.Post(delegate { BringAllToFront(); }, null);
+        }
+
+        void SetAllHidden(bool hide)
+        {
+            allHidden = hide;
+            foreach (FolderForm f in forms)
+            {
+                if (f.IsDisposed) continue;
+                if (hide) f.Hide(); else f.Show();
+            }
+        }
+
+        void Watchdog()
+        {
+            if (allHidden) return;
+            foreach (FolderData d in Store.Config.Folders.ToArray())
+            {
+                FolderForm f = FormFor(d);
+                if (f == null || !f.IsHandleCreated)
+                {
+                    // 탐색기가 다시 시작되며 창이 사라진 경우 다시 만든다
+                    if (f != null)
+                    {
+                        forms.Remove(f);
+                        try { f.ClosingByUser = true; f.Dispose(); } catch { }
+                    }
+                    OpenForm(d);
+                }
+                else f.CheckOwner();
+            }
+        }
+
+        public void OnExplorerRestarted()
+        {
+            System.Windows.Forms.Timer t = new System.Windows.Forms.Timer();
+            t.Interval = 1500;
+            t.Tick += delegate { t.Stop(); t.Dispose(); Watchdog(); };
+            t.Start();
+        }
+
+        void OnDisplayChanged(object sender, EventArgs e)
+        {
+            sync.Post(delegate { foreach (FolderForm f in forms) if (!f.IsDisposed && f.IsHandleCreated) f.Reposition(); }, null);
+        }
+
+        void OnSessionEnding(object sender, SessionEndingEventArgs e)
+        {
+            Store.SaveNow();
+        }
+
+        void Cleanup()
+        {
+            Store.SaveNow();
+            if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; }
+            if (msg != null) { msg.Release(); msg = null; }
+            SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
+            SystemEvents.SessionEnding -= OnSessionEnding;
+        }
+
+        public void ExitApp()
+        {
+            Store.SaveNow();
+            if (watchdog != null) watchdog.Stop();
+            foreach (FolderForm f in forms.ToArray())
+            {
+                f.ClosingByUser = true;
+                try { f.Close(); } catch { }
+            }
+            Cleanup();
+            ExitThread();
+        }
+    }
+
+    // 숨은 창: 'TaskbarCreated'(탐색기 재시작) 알림과 전역 단축키를 받는다
+    internal class MsgWindow : NativeWindow
+    {
+        readonly AppContext ctx;
+        readonly int wmTaskbarCreated;
+        public bool HotkeyOk;
+
+        public MsgWindow(AppContext c)
+        {
+            ctx = c;
+            wmTaskbarCreated = Native.RegisterWindowMessage("TaskbarCreated");
+            CreateParams cp = new CreateParams();
+            cp.Caption = "DeskFolderMsg";
+            CreateHandle(cp);
+            try { HotkeyOk = Native.RegisterHotKey(Handle, 1, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, (int)Keys.F); }
+            catch { HotkeyOk = false; }
+        }
+
+        public void Release()
+        {
+            try { if (HotkeyOk) Native.UnregisterHotKey(Handle, 1); } catch { }
+            DestroyHandle();
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == wmTaskbarCreated && wmTaskbarCreated != 0) ctx.OnExplorerRestarted();
+            else if (m.Msg == Native.WM_HOTKEY) ctx.BringAllToFront();
+            base.WndProc(ref m);
+        }
+    }
+}
