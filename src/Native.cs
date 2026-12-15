@@ -70,6 +70,26 @@ namespace DeskFolder
             return sb.ToString();
         }
 
+        // 다른 실행(프로세스)이 멈췄는지 확인할 때 쓴다
+        public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+        [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc proc, IntPtr lParam);
+        [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+        [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+        public const uint SMTO_ABORTIFHUNG = 0x2;
+
+        public static System.Collections.Generic.List<IntPtr> WindowsOfProcess(int pid)
+        {
+            System.Collections.Generic.List<IntPtr> list = new System.Collections.Generic.List<IntPtr>();
+            EnumWindows(delegate (IntPtr h, IntPtr l)
+            {
+                uint p;
+                GetWindowThreadProcessId(h, out p);
+                if (p == (uint)pid) list.Add(h);
+                return true;
+            }, IntPtr.Zero);
+            return list;
+        }
+
         public static bool IsTopmost(IntPtr h)
         {
             return (GetWindowLongPtr(h, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0;

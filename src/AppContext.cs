@@ -13,7 +13,7 @@ namespace DeskFolder
     // 앱 전체: 폴더 창들, 트레이 아이콘, 단축키, 탐색기 재시작 대응
     internal class AppContext : ApplicationContext
     {
-        public const string Version = "1.1.2";
+        public const string Version = "1.1.3";
         public float Scale = 1f;
         public bool InternalDrop;
         readonly List<FolderForm> forms = new List<FolderForm>();
@@ -53,10 +53,12 @@ namespace DeskFolder
             catch (Exception ex) { Store.Log("전경 창 처리 오류: " + ex.Message); }
         }
 
-        public AppContext()
+        public AppContext(bool fromStartup)
         {
             using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) Scale = Math.Max(1f, g.DpiX / 96f);
             Store.Init();
+            Store.Log("시작 v" + Version + (fromStartup ? " (윈도우 시작 시 자동 실행)" : "") + " · 폴더 " + Store.Config.Folders.Count +
+                "개 · 화면 " + Screen.PrimaryScreen.Bounds.Width + "x" + Screen.PrimaryScreen.Bounds.Height + " · 배율 " + Scale);
             appIcon = LoadAppIcon();
             sync = SynchronizationContext.Current;
             if (sync == null) { sync = new WindowsFormsSynchronizationContext(); SynchronizationContext.SetSynchronizationContext(sync); }
@@ -93,12 +95,25 @@ namespace DeskFolder
             SystemEvents.SessionEnding += OnSessionEnding;
             Application.ApplicationExit += delegate { Cleanup(); };
 
+            List<string> shown = new List<string>();
+            foreach (FolderForm f in forms)
+                shown.Add(f.Data.Name + (f.IsHandleCreated && f.Visible ? " " + f.Bounds : " (표시 안 됨)"));
+            Store.Log("폴더 창: " + string.Join(" / ", shown.ToArray()));
+
+            if (Store.StartupEnabled) Store.StartupEnabled = true; // 실행 파일을 옮겼어도 시작 프로그램 경로를 지금 위치로 맞춤
+
             if (firstRun)
             {
                 Store.Config.FirstRunDone = true;
                 Store.SaveSoon();
                 tray.ShowBalloonTip(6000, "바탕화면 폴더",
                     "바탕화면의 바로가기 아이콘을 폴더로 끌어다 놓으세요.\n폴더를 오른쪽 클릭하면 메뉴가 열립니다.", ToolTipIcon.Info);
+            }
+            else if (!fromStartup)
+            {
+                // 직접 실행했을 때는 켜졌다는 것을 알려 준다
+                tray.ShowBalloonTip(4000, "바탕화면 폴더 " + Version + " 실행 중",
+                    "폴더가 보이지 않으면 알림 영역의 이 아이콘을 클릭하세요.", ToolTipIcon.Info);
             }
         }
 
@@ -414,9 +429,15 @@ namespace DeskFolder
             if (last != null) { try { last.Activate(); } catch { } }
         }
 
+        // 다른 곳에서 exe를 다시 실행했을 때
         public void PostBringToFront()
         {
-            sync.Post(delegate { BringAllToFront(); }, null);
+            sync.Post(delegate
+            {
+                BringAllToFront();
+                if (tray != null)
+                    tray.ShowBalloonTip(3000, "바탕화면 폴더 " + Version, "이미 실행 중입니다. 폴더를 앞으로 가져왔습니다.", ToolTipIcon.Info);
+            }, null);
         }
 
         void SetAllHidden(bool hide)

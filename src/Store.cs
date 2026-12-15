@@ -147,7 +147,7 @@ namespace DeskFolder
                 {
                     using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RunKey))
                     {
-                        if (value) k.SetValue(RunName, "\"" + Application.ExecutablePath + "\"");
+                        if (value) k.SetValue(RunName, "\"" + Application.ExecutablePath + "\" /startup");
                         else k.DeleteValue(RunName, false);
                     }
                 }
