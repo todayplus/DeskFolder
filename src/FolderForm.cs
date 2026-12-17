@@ -86,6 +86,7 @@ namespace DeskFolder
             base.OnHandleCreated(e);
             try { Render(); }
             catch (Exception ex) { Store.Log("첫 화면 그리기 실패(" + Data.Name + "): " + ex); }
+            if (Data.HoverExpand && !Data.Collapsed) StartLeaveWatch();
         }
 
         protected override void OnPaintBackground(PaintEventArgs e) { }
@@ -232,7 +233,16 @@ namespace DeskFolder
             else { fadeTimer.Stop(); fadeAlpha = 255; }
             RenderAt(TargetBounds());
             Cursor = Cursors.Default;
+            if (!c && Data.HoverExpand) StartLeaveWatch(); // 클릭·끌어 놓기로 펼쳐도 마우스가 벗어나면 접는다
             Store.SaveSoon();
+        }
+
+        // '마우스를 올리면 펼치기'가 켜져 있으면, 펼쳐진 폴더에서 마우스가 벗어날 때 접는다
+        void StartLeaveWatch()
+        {
+            expandedByHover = true;
+            outsideTicks = 0;
+            leaveTimer.Start();
         }
 
         public void ItemsChanged()
@@ -357,6 +367,13 @@ namespace DeskFolder
         {
             base.OnMouseMove(e);
             Point scr = Cursor.Position;
+            if (mode != Mode.None && Control.MouseButtons == MouseButtons.None)
+            {
+                // 단추를 뗀 신호를 놓친 경우(대화상자가 끼어드는 등): 눌린 상태를 풀어야 올려 펼치기 등이 다시 동작한다
+                if (mode == Mode.Move || mode == Mode.Resize) Store.SaveSoon();
+                mode = Mode.None;
+                Capture = false;
+            }
             switch (mode)
             {
                 case Mode.Move: DoMove(scr); return;
@@ -632,11 +649,8 @@ namespace DeskFolder
         {
             if (!Data.Collapsed || !Data.HoverExpand || mode != Mode.None || IsDisposed) return;
             if (!Bounds.Contains(Cursor.Position)) return;
-            SetCollapsed(false, true);
-            expandedAt = DateTime.MinValue; // 클릭으로 연 것이 아니므로 첫 클릭을 막지 않음
-            expandedByHover = true;
-            outsideTicks = 0;
-            leaveTimer.Start();
+            SetCollapsed(false, true);           // 펼치면서 '벗어나면 접기' 감시도 시작된다
+            expandedAt = DateTime.MinValue;      // 클릭으로 연 것이 아니므로 첫 클릭을 막지 않음
         }
 
         void LeaveCheck()
@@ -1055,7 +1069,13 @@ namespace DeskFolder
             m.Items.Add(sort);
             m.Items.Add(MI("크기를 앱 개수에 맞추기", delegate { FitToContent(); }));
             m.Items.Add(new ToolStripSeparator());
-            m.Items.Add(CI("마우스를 올리면 펼치기 (벗어나면 접기)", Data.HoverExpand, delegate { Data.HoverExpand = !Data.HoverExpand; Store.SaveSoon(); }));
+            m.Items.Add(CI("마우스를 올리면 펼치기 (벗어나면 접기)", Data.HoverExpand, delegate
+            {
+                Data.HoverExpand = !Data.HoverExpand;
+                if (Data.HoverExpand) { hoverArmed = true; if (!Data.Collapsed) StartLeaveWatch(); }
+                else { leaveTimer.Stop(); hoverTimer.Stop(); expandedByHover = false; }
+                Store.SaveSoon();
+            }));
             m.Items.Add(CI("다른 곳을 클릭하면 자동으로 접기", Data.AutoCollapse, delegate { Data.AutoCollapse = !Data.AutoCollapse; Store.SaveSoon(); }));
             m.Items.Add(CI("앱 실행 후 자동으로 접기", Data.CollapseAfterLaunch, delegate { Data.CollapseAfterLaunch = !Data.CollapseAfterLaunch; Store.SaveSoon(); }));
             m.Items.Add(CI("항상 위에 표시", Data.TopMost, delegate { SetTopMost(!Data.TopMost); }));
